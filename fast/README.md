@@ -11,7 +11,7 @@ Either way, for every server process:
   `{ "mods": ["C:/path/to/screeps-private-server/fast/preload.js", ...] }`
 - **With this package**, nothing to do: `bin/screeps.js` loads it.
 
-`ENGINE_FAST` picks the parts: a list, `all` or `none`. The default is `nodelay,unique,rooms`.
+`ENGINE_FAST` picks the parts: a list, `all` or `none`. The default is `nodelay,unique,rooms,firsttick`.
 
 | Part | What was slow |
 |---|---|
@@ -19,6 +19,7 @@ Either way, for every server process:
 | `unique` | Storage rebuilt the whole `_id` index on every request. |
 | `rooms` | Storage sorted the whole object table again for nearly every request. |
 | `nohistory` | Room history and the map view are written every tick for the game client. **Off by default:** the client's replay and map need them. |
+| `firsttick` | Not a speedup but a fix. When the runner process starts, and the launcher restarts it every hour, all players but the first lose that tick with `"undefined" is not valid JSON`, as they do not wait for the list of open rooms. Now they wait. |
 
 ## Measured (2026-12-19, Ryzen 7 7800X3D)
 

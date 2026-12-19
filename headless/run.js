@@ -41,6 +41,11 @@ module.exports.loop = function () {
         }
         if (at) bots.push(await server.world.addBot(Object.assign({ username: 'bot' + bots.length, room, modules: { main: BOT, fixed: botPrelude } }, at)));
     }
+    // The mockup adds objects side by side, so their order in the database, which the game follows, differs from run to run.
+    const start = (await db['rooms.objects'].find({})).map(o => { const c = Object.assign({}, o); delete c.$loki; delete c.meta; return c; });
+    start.sort((a, b) => (a._id < b._id ? -1 : 1));
+    await db['rooms.objects'].removeWhere({});
+    for (const o of start) await db['rooms.objects'].insert(o);
     await server.start();
     const processor = path.resolve(path.dirname(require.resolve('@screeps/engine')), 'processor.js');
     for (let i = 1; i < processors; i++) server.startProcess('engine_processor_' + (i + 1), processor, { DRIVER_MODULE: '@screeps/driver', MODFILE: path.resolve(dir, 'db.json'), STORAGE_PORT: String(server.opts.port) });

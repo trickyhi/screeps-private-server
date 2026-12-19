@@ -3,7 +3,7 @@
 //   - NODE_OPTIONS="--require /path/to/fast/preload.js" (bin/screeps.js does this by itself; the Steam launcher drops it)
 // It changes the server's packages in memory; no file in node_modules is edited. See README.md here.
 //
-// ENGINE_FAST picks the parts: a list, `all`, or `none`. Default: nodelay,unique,rooms.
+// ENGINE_FAST picks the parts: a list, `all`, or `none`. Default: nodelay,unique,rooms,firsttick.
 //   nodelay   the processes talk to the storage process in small messages over TCP. Nagle's algorithm together with delayed
 //             acknowledgements holds many of them back ~40 ms on Linux, while every process sits idle.
 //   unique    storage calls ensureUniqueIndex('_id') on every request, and lokijs rebuilds the whole index each time.
@@ -12,8 +12,11 @@
 //             The documents of a room (and of a user) are kept as lists in the same order instead.
 //   nohistory room history and the map view are written every tick for the game client. Nothing in a tick reads them, but the
 //             client's replay and map do, so this one is off unless asked for.
+//   firsttick not a speedup but a fix. When the runner starts (and the launcher restarts it every hour), the first player asks
+//             for the list of open rooms and the others do not wait for the answer: their scripts fail with "undefined" is
+//             not valid JSON and lose the tick. Here they wait.
 const Module = require('module');
-const setting = process.env.ENGINE_FAST || 'nodelay,unique,rooms';
+const setting = process.env.ENGINE_FAST || 'nodelay,unique,rooms,firsttick';
 const on = name => setting === 'all' || setting.split(',').includes(name);
 
 // screeps-server-mockup starts the server's processes with an environment of its own: hand these settings on.
@@ -145,19 +148,31 @@ function patchDriver(driver) {
     if (driver.history) { driver.history.saveTick = done; driver.history.upload = done; }
 }
 
+function patchPlayerData(data) {
+    if (!on('firsttick')) return;
+    const get = data.get;
+    data.get = function (userId) {
+        const args = arguments;
+        return get.apply(this, args).then(r => (r && r.accessibleRooms === undefined
+            ? new Promise(done => setTimeout(done, 5)).then(() => data.get.apply(data, args)) : r));
+    };
+}
+
 const load = Module._load, seen = new Set();
-function look(out, isLoki) {
+function look(out, isLoki, isData) {
     if (!out || (typeof out !== 'object' && typeof out !== 'function') || seen.has(out)) return;
     if (isLoki && out.Collection) { seen.add(out); patchLoki(out); }
+    else if (isData && out.get) { seen.add(out); patchPlayerData(out); }
     else if (out.mapViewSave && out.getAllRoomsNames) { seen.add(out); patchDriver(out); }
 }
-Module._load = function (request) {
+const DATA = /[\\/]driver[\\/]lib[\\/]runtime[\\/]data\.js$/;
+Module._load = function (request, parent) {
     const out = load.apply(this, arguments);
-    look(out, request === 'lokijs');
+    look(out, request === 'lokijs', request === './data' && !!parent && DATA.test((parent.filename || '').replace(/[^\\/]+$/, 'data.js')));
     return out;
 };
 // As a mod this comes after some of the server's packages.
-for (const id in Module._cache) look(Module._cache[id].exports, /[\\/]lokijs[\\/]src[\\/]lokijs\.js$/.test(id));
+for (const id in Module._cache) look(Module._cache[id].exports, /[\\/]lokijs[\\/]src[\\/]lokijs\.js$/.test(id), DATA.test(id));
 
 // The server calls each mod with its config.
 module.exports = function () {};
