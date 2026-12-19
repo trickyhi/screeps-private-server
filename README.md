@@ -1,3 +1,21 @@
+# Screeps private server, faster
+
+A fork of [screeps/screeps](https://github.com/screeps/screeps) that runs its ticks faster with the same game results. Changes
+from the original:
+
+- [`fast/`](fast/README.md): the speedups, one file loaded into the server's processes. It also works as a mod for the server
+  that comes with the Steam client.
+- `headless/`: the server driven one tick at a time for automated tests, with its package versions pinned, and
+  `check.js`, which proves the fast server plays the same game as the stock one.
+- `install.sh`: sets it up on Linux or WSL. `./install.sh` for the headless server, `./install.sh --standalone` for both.
+
+Start a standalone server with `npx screeps init` and `npx screeps start` in an empty folder, or `node bin/screeps.js start`
+from here. `ENGINE_FAST=none` runs it as the original.
+
+The original README follows.
+
+---
+
 [![npm version](https://badge.fury.io/js/screeps.svg)](https://badge.fury.io/js/screeps)
 
 [![logo](logo.png)](https://screeps.com)
