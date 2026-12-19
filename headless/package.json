@@ -1,0 +1,15 @@
+{
+  "name": "screeps-headless",
+  "private": true,
+  "description": "The private server driven one tick at a time, for tests: screeps-server-mockup with the server packages pinned.",
+  "scripts": {
+    "check": "node check.js"
+  },
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "dependencies": {
+    "screeps-server-mockup": "1.5.1",
+    "he": "1.2.0"
+  }
+}
