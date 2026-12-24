@@ -110,6 +110,18 @@ function patch(s) {
                 return ${answer};
             }
         }`);
+    // A property of a game object: worked out on its first use (or again while it is falsy), read once instead of twice
+    r(`                    if(!this['_\${name}']) {
+                        this['_\${name}'] = properties['\${name}'](dataFn(this.id), this.id);
+                    }
+                    return this['_\${name}'];`, `                    const known = this['_\${name}'];
+                    if (known) return known;
+                    return (this['_\${name}'] = properties['\${name}'](dataFn(this.id), this.id));`);
+    r(`            result = _.filter(result, opts.filter);`, `            const all = result, fits = opts.filter;
+            if (typeof fits === 'function') {
+                result = [];
+                for (let k = 0, n = all.length; k < n; k++) { const object = all[k]; if (fits(object, k, all)) result.push(object); }
+            } else result = _.filter(all, fits);`);
     r(`        else {
             result = _.clone(result);`, `        else {
             result = result.slice();`);
@@ -156,7 +168,8 @@ const readRoomName = function(name) {`);
     packed.enumerable = false; packed.value = 0; packed.writable = true;
     let lastRoom = null, lastBits = 0;
     const kMaxWorldSize = 256;`);
-    r('_.extend(globals, jsonParse(jsonStringify(C)));', '_.extend(globals, jsonParse(constantsText || (constantsText = jsonStringify(C))));');
+    r('_.extend(globals, jsonParse(jsonStringify(C)));', `const constants = jsonParse(constantsText || (constantsText = jsonStringify(C)));
+        for (const k of objectKeys(constants)) if (globals[k] !== constants[k]) globals[k] = constants[k];`);
     r('    function addObjectToRegister(register, type, objectInstance, objectRaw) {', '    let constantsText = null;\n    const UNOWNED = { __proto__: null, road: true, constructedWall: true, container: true }, LATER = { __proto__: null, road: true, constructedWall: true, rampart: true, extension: true, container: true }, NONE = {};\n    let isStructure = null;\n    const objectKeys = Object.keys, defineOne = Object.defineProperty;\n\n    function addObjectToRegister(register, type, objectInstance, objectRaw) {');
     r(`        register[type][objectInstance.id] = objectInstance;
         register.byRoom[objectRaw.room][type][objectInstance.id] = objectInstance;
