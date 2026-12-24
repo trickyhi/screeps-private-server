@@ -272,7 +272,7 @@ function quickRequire() {
 
 // The processor gets a copy of every object and writes on it. Whatever it changes in one of these it also writes to storage,
 // so an object nobody has written to since is still the same as its copy, and the copy serves again.
-const STILL = new Set(['road', 'constructedWall', 'rampart', 'extension']);
+const STILL = new Set(['road', 'constructedWall', 'rampart', 'extension', 'container', 'source', 'mineral', 'keeperLair', 'storage']);
 function copyOf(doc) {
     if (doc.type === 'creep' && Array.isArray(doc.body)) {
         const out = {};
@@ -387,6 +387,7 @@ function bulkFor(name) {
         pull(id, key, value) { if (id) { ops++; bulk.push({ op: 'update', id: typeof id === 'object' ? id._id : id, update: { $pull: { [key]: value } } }); } },
         execute() {
             if (!ops) return {};
+            if (name === 'users') players.clear();
             for (const id in updates) bulk.push({ op: 'update', id, update: { $set: updates[id] } });
             for (const id in inserts) bulk.push({ op: 'insert', data: inserts[id] });
             return now('dbBulk', name, bulk.map(clone));
@@ -408,6 +409,17 @@ function takeIntents(room) {
 }
 
 let activated = [];
+// Players change in few rooms: the copies serve until something writes to one.
+const players = new Map();
+function userCopy(id) {
+    let copy = players.get(id);
+    if (!copy) {
+        const doc = table('users').by('_id', id);
+        if (!doc) return null;
+        players.set(id, copy = clone(doc));
+    } else if (CHECK && JSON.stringify(copy) !== JSON.stringify(clone(table('users').by('_id', id)))) throw new Error('the copy of a player is out of date');
+    return copy;
+}
 // The queue gives the last room first, as storage's does.
 async function processRooms() {
     if (!terrain) {
@@ -417,6 +429,7 @@ async function processRooms() {
     }
     sizing = realSize;
     const gameTime = await driver.getGameTime();
+    players.clear();
     for (; waiting > 0; waiting--) {
         let id;
         methods.queueFetch('rooms', (e, r) => { id = r; });
@@ -426,7 +439,7 @@ async function processRooms() {
                 const now = table(OBJECTS).find({ room: id });
                 if (JSON.stringify(now.map(o => o._id)) !== JSON.stringify(Object.keys(objects)) || now.some(o => JSON.stringify(clone(o)) !== JSON.stringify(objects[o._id], (k, v) => (k[0] === '_' && k !== '_id' ? undefined : v)))) throw new Error('the table of ' + id + ' is out of date');
             }
-            for (const u of names) { const doc = table('users').by('_id', u); if (doc) users[u] = clone(doc); }
+            for (const u of names) { const doc = userCopy(u); if (doc) users[u] = doc; }
             for (const t of table('rooms.terrain').find({ room: id })) roomTerrain[t._id] = t;
             const intents = takeIntents(id), roomInfo = clone(table('rooms').by('_id', id)) || null, flags = table('rooms.flags').find({ room: id }).map(clone);
             global.__room = id;   // headless/fixed.js seeds its random numbers by it
