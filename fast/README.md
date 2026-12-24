@@ -54,9 +54,17 @@ One player with 10 rooms and 237 creeps, 69 rooms loaded, `screeps-server-mockup
 | stock, 5 processors | 783 |
 | fast, 4 processors | 108 |
 
-With `single` (2026-12-24, same world with a newer bot, many runs at once, ticks an hour of the whole machine):
+With `single` (2026-12-24, same world with a newer bot, ticks an hour of the whole machine):
 
-@@TABLE@@
+| 1,000 ticks a run, each server at its best number of runs at once | before | with `single` | |
+|---|---|---|---|
+| Ryzen 7 7800X3D (WSL) | 7 runs, 360 ms: 70,000 | 20 runs, 99 ms: 729,000 | 10.4x |
+| Core i5-8500 | 6 runs, 827 ms: 26,100 | 7 runs, 103 ms: 245,000 | 9.4x |
+| Core i5-7600 | 4 runs, 819 ms: 17,600 | 5 runs, 107 ms: 168,000 | 9.5x |
+| all three | 113,700 | 1,142,000 | 10.0x |
+
+CPU per tick, all processes: 713 ms before and 79 ms now on the Ryzen, about 813 and 87 on the others. Memory per run: 1.6 GB before, 0.6 GB now.
+A run on its own gains less, as one tick was spread over several cores before: 181 ms to about 38 on the Ryzen, 310 to 64 on the i5-7600.
 
 Four bots on the Steam server (Windows), from the same saved world, the default parts:
 
