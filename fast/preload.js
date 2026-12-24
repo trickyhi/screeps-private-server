@@ -26,6 +26,8 @@ cp.fork = function (file, args, options) {
     if (options && options.env) {
         options = Object.assign({}, options, { env: Object.assign({}, options.env) });
         for (const k in process.env) if (k.startsWith('ENGINE_')) options.env[k] = process.env[k];
+        const here = on('single') && require('./single').fork(file, options);
+        if (here) return here;
     }
     return fork.call(this, file, args, options);
 };
