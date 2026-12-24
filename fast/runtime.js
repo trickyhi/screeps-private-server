@@ -37,6 +37,82 @@ function patch(s) {
     r('                return register._objects[id] || null;', '                return register._objects[id] || (typeof id === "string" && register.make && register.make(id)) || null;');
     if (s.split(/register\.structures\[(\w+\.id)\]/).length < 20) throw new Error('fast/runtime.js does not know this runtime.bundle.js: structures');
     s = s.replace(/register\.structures\[(\w+\.id)\]/g, 'register.structureOf($1)');
+    // The store of an object: four functions, their descriptors and a search through 89 names for each. The functions are shared
+    // here, know their object by `_of`, and still come before anything a script puts on Store.prototype.
+    const from1 = s.indexOf('    var Store = register.wrapFn(function(object) {'), to1 = s.indexOf("    Object.defineProperty(globals, 'Store', {enumerable: true, value: Store});");
+    if (from1 < 0 || to1 < from1 || require('crypto').createHash('md5').update(s.slice(from1, to1)).digest('hex') !== '94cba65730ff8ebaf6cbe23aae8416c9') throw new Error('fast/runtime.js does not know this runtime.bundle.js: Store');
+    s = s.slice(0, from1) + `    const defineOne = Object.defineProperty, hidden = { __proto__: null, value: undefined }, capacityOf = utils.capacityForResource, RESOURCE = new Set(C.RESOURCES_ALL);
+    const sumOf = store => {
+        let sum = 0;
+        if (store) for (const k of Object.keys(store)) sum += +store[k] || 0;
+        return sum;
+    };
+    const keep = (store, name, value) => { hidden.value = value; defineOne(store, name, hidden); hidden.value = undefined; return value; };
+    const total = store => (store._sum === undefined ? keep(store, '_sum', sumOf(store._of.store)) : store._sum);
+    const METHODS = {
+        __proto__: null,
+        getCapacity: function getCapacity(resource) {
+            const object = this._of;
+            if (!resource) return object.storeCapacityResource ? null : object.storeCapacity || null;
+            return capacityOf(object, resource) || null;
+        },
+        getUsedCapacity: function getUsedCapacity(resource) {
+            const object = this._of;
+            if (!resource) return !!object.storeCapacityResource && capacityOf(object, resource) === 0 ? null : total(this);
+            return object.store[resource] || (!!object.storeCapacityResource && capacityOf(object, resource) === 0 ? null : 0);
+        },
+        getFreeCapacity: function getFreeCapacity(resource) {
+            const object = this._of, capacity = capacityOf(object, resource);
+            if (capacity === 0) return null;
+            if (!object.storeCapacity) return this.getCapacity(resource) - this.getUsedCapacity(resource);
+            const most = this.getCapacity(resource);
+            if (!most) return null;
+            return object.storeCapacityResource ? most - this.getUsedCapacity(resource) : most - total(this);
+        },
+        toString: function toString() { return '[store]'; }
+    };
+    const handler = {
+        get(target, name) {
+            const method = METHODS[name];
+            if (method !== undefined) return method;
+            const value = target[name];
+            if (value !== undefined) return value;
+            if (RESOURCE.has(name)) return 0;
+        }
+    };
+    var Store = register.wrapFn(function(object) {
+        const store = object.store;
+        for (const k of Object.keys(store)) if (store[k]) this[k] = store[k];
+        keep(this, '_of', object);
+        return new Proxy(this, handler);
+    });
+
+` + s.slice(to1);
+    r(`    return object.storeCapacityResource &&
+        object.storeCapacityResource[resourceType] ||
+        Math.max(0, (object.storeCapacity||0) - _.sum(object.storeCapacityResource));`, `    const each = object.storeCapacityResource;
+    let left = object.storeCapacity || 0;
+    if (each) {
+        if (each[resourceType]) return each[resourceType];
+        let sum = 0;
+        for (const k of Object.keys(each)) sum += +each[k] || 0;
+        left -= sum;
+    }
+    return Math.max(0, left);`);
+    // Distances: the position is in one number, room and all
+    for (const [name, apart, answer] of [['getRangeTo', 'Infinity', 'max(dx, dy)'], ['isNearTo', 'false', 'dx <= 1 && dy <= 1']]) r(`    RoomPosition.prototype.${name} = register.wrapFn(function(firstArg, secondArg) {`, `    RoomPosition.prototype.${name} = register.wrapFn(function(firstArg, secondArg) {
+        if (secondArg === undefined && typeof firstArg === 'object' && firstArg !== null) {
+            const pos = firstArg.pos, other = pos && pos instanceof globals.RoomPosition ? pos : firstArg instanceof globals.RoomPosition ? firstArg : null;
+            if (other !== null) {
+                const a = this.__packedPos, b = other.__packedPos;
+                if ((a ^ b) >>> 16) return ${apart};
+                const dx = abs(((a >> 8) & 0xff) - ((b >> 8) & 0xff)), dy = abs((a & 0xff) - (b & 0xff));
+                return ${answer};
+            }
+        }`);
+    r(`        else {
+            result = _.clone(result);`, `        else {
+            result = result.slice();`);
     r('exports.roomNameToXY = function(name) {', `const knownRooms = new Map();
 exports.roomNameToXY = function(name) {
     let xy = knownRooms.get(name);
