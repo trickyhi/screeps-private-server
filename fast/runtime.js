@@ -183,7 +183,7 @@ const readRoomName = function(name) {`);
         var typeRegister = placed && placed.filter((what, k) => k & 1).map(what => (typeof what === 'string' ? register.make(what) : what)),
 `);
     r("                    addObjectToRegister(register, 'ownedStructures', register._objects[i], object);\n", '');   // nothing reads it
-    r('        body: (o) => o.body,', '        body: (o) => (o.body = o.body.map(part => Object.assign({}, part))),   // the script may write on it, and single.js keeps the original');
+    r('        body: (o) => o.body,', '        body: (o) => o.body.map(part => Object.assign({}, part)),   // the script may write on it, and single.js keeps the original');
     // Which objects are in a room: a table made when something asks for that room
     r(`        _.forEach(runtimeData.roomObjects, (i, key) => {
             if (i.temp) {
@@ -195,11 +195,11 @@ const readRoomName = function(name) {`);
             register.objectsByRoomKeys[i.room].push(key);
         });`, `        // The objects by room, as single.js keeps them: those of others in the rooms in sight, then the player's own.
         const roomObjects = runtimeData.roomObjects, { inSight, mine } = runtimeData, ownIn = {};
-        for (const e of mine) (ownIn[e.out.room] || (ownIn[e.out.room] = [])).push(e);
+        for (const e of mine) (ownIn[e.doc.room] || (ownIn[e.doc.room] = [])).push(e);
         const allIn = name => (inSight[name] || []).concat(ownIn[name] || []);
         const tables = name => {
             const all = {};
-            for (const e of allIn(name)) all[e.id] = e.out;
+            for (const e of allIn(name)) all[e.id] = e.doc;
             defineOne(register.objectsByRoom, name, { configurable: true, enumerable: true, writable: true, value: all });
             return all;
         };
@@ -226,7 +226,7 @@ const readRoomName = function(name) {`);
             const rooms = register.findCache[type] || (register.findCache[type] = {}), none = nothing[type] || (nothing[type] = {});
             if (rooms[name] || name in none || (ownable && type !== C.FIND_STRUCTURES)) return;
             const all = [], fits = findCacheFn[type];
-            for (const e of allIn(name)) if (structureTypes[e.out.type] && (!fits || !UNOWNED[e.out.type])) {
+            for (const e of allIn(name)) if (structureTypes[e.doc.type] && (!fits || !UNOWNED[e.doc.type])) {
                 const made = register.make(e.id);
                 if (!fits || fits(made)) all.push(made);
             }
@@ -235,20 +235,20 @@ const readRoomName = function(name) {`);
         const nothing = {};
         if (!ownable) defineOne(game, 'structures', { configurable: true, enumerable: true, get() {
             const all = {};
-            for (const e of mine) if (structureTypes[e.out.type]) { const made = register.make(e.id); if (made instanceof globals.OwnedStructure) all[made.id] = made; }
+            for (const e of mine) if (structureTypes[e.doc.type]) { const made = register.make(e.id); if (made instanceof globals.OwnedStructure) all[made.id] = made; }
             game.structures = all;
             return all;
         }, set(value) { defineOne(game, 'structures', { configurable: true, enumerable: true, writable: true, value }); } });
         register.placed = (name, type) => {
             if (type !== 'structure') return register.byRoom[name].spatial[REGISTERS[type] || type] || [];
             const all = [];
-            for (const e of allIn(name)) if (structureTypes[e.out.type]) all.push(e.out.x * 50 + e.out.y, e.id);
+            for (const e of allIn(name)) if (structureTypes[e.doc.type]) all.push(e.doc.x * 50 + e.doc.y, e.id);
             return all;
         };
         const lists = objectKeys(inSight).map(name => inSight[name]);
         lists.push(mine);
         for (const list of lists) for (let n = 0, own = list === mine; n < list.length; n++) {
-            const i = list[n].id, object = list[n].out;
+            const i = list[n].id, object = list[n].doc;
             if (later[object.type] === true) {
                 if (own && !object.off && object.type === 'extension') {
                     const room = register.rooms[object.room];

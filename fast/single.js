@@ -222,14 +222,17 @@ function startProcessor(file) {
 
 // The engine looks for things in a room by going through a dictionary of its objects, several times for each creep. A list of
 // them is quicker to go through; it is made again after the dictionary gains or loses an object.
-let listed = null, list = null, reshaped = false;
+let listed = null, list = null, ids = null, reshaped = false;
 global.__roomList = objects => {
-    if (listed !== objects) { listed = objects; list = Object.values(objects); }
+    if (listed !== objects) { listed = objects; ids = Object.keys(objects); list = ids.map(id => objects[id]); }
     else if (CHECK) { const now = Object.values(objects); if (now.length !== list.length || now.some((o, i) => o !== list[i])) throw new Error('the list of a room is out of date'); }
     return list;
 };
 global.__roomChanged = objects => { listed = null; reshaped = true; return objects; };
-global.__each = (objects, f) => { for (const id of Object.keys(objects)) if (f(objects[id], id) === false) break; };   // lodash's: what goes on the way is met as undefined
+global.__each = (objects, f) => {   // lodash's: what goes on the way is met as undefined
+    const all = __roomList(objects), keys = ids;
+    for (let i = 0; i < keys.length; i++) if (f(listed === objects && list === all ? all[i] : objects[keys[i]], keys[i]) === false) break;
+};
 global.__at = (objects, x, y) => { const out = []; for (const o of __roomList(objects)) if (o.x === x && o.y === y) out.push(o); return out; };
 global.__same = (a, b) => {   // of two things JSON can hold
     if (a === b) return true;
@@ -278,7 +281,7 @@ const STILL = new Set(['road', 'constructedWall', 'rampart', 'extension', 'conta
 function copyOf(doc) {
     if (doc.type === 'creep' && Array.isArray(doc.body)) {
         const out = {};
-        for (const k of Object.keys(doc)) { const v = k === 'body' ? doc.body : clone(doc[k]); if (v !== undefined) out[k] = v; }
+        for (const k of Object.keys(doc)) { const x = doc[k], v = k === 'body' || typeof x === 'string' || typeof x === 'boolean' ? x : clone(x); if (v !== undefined) out[k] = v; }
         if (CHECK) { Object.freeze(doc.body); doc.body.forEach(Object.freeze); }
         return out;
     }
@@ -295,18 +298,21 @@ function roomTable(id) {
         for (const oid of t.live) {
             const doc = table(OBJECTS).by('_id', oid), old = t.objects[oid];
             if (doc.user !== old.user) { t = null; break; }
-            const copy = t.objects[oid] = copyOf(doc);
+            const copy = t.objects[oid] = t.list[t.at.get(oid)] = copyOf(doc);
             if (kept.get(oid) === copy) t.live.delete(oid);
         }
         if (t) return t;
     }
-    t = { objects: {}, live: new Set(), users: new Set() };
+    t = { objects: {}, live: new Set(), users: new Set(), ids: null, list: null, at: new Map() };
     for (const doc of table(OBJECTS).find({ room: id })) {
         const copy = t.objects[doc._id] = copyOf(doc);
         if (kept.get(doc._id) !== copy) t.live.add(doc._id);
         if (doc.user) t.users.add(doc.user);
         roomOf.set(doc._id, id);
     }
+    t.ids = Object.keys(t.objects);
+    t.list = t.ids.map(oid => t.objects[oid]);
+    t.ids.forEach((oid, i) => t.at.set(oid, i));
     tables.set(id, t);
     return t;
 }
@@ -436,7 +442,7 @@ async function processRooms() {
         let id;
         methods.queueFetch('rooms', (e, r) => { id = r; });
         try {
-            const { objects, users: names } = roomTable(id), users = {}, roomTerrain = {};
+            const room = roomTable(id), { objects, users: names } = room, users = {}, roomTerrain = {};
             if (CHECK) {
                 const now = table(OBJECTS).find({ room: id });
                 if (JSON.stringify(now.map(o => o._id)) !== JSON.stringify(Object.keys(objects)) || now.some(o => JSON.stringify(clone(o)) !== JSON.stringify(objects[o._id], (k, v) => (k[0] === '_' && k !== '_id' ? undefined : v)))) throw new Error('the table of ' + id + ' is out of date');
@@ -445,7 +451,9 @@ async function processRooms() {
             for (const t of table('rooms.terrain').find({ room: id })) roomTerrain[t._id] = t;
             const intents = takeIntents(id), roomInfo = clone(table('rooms').by('_id', id)) || null, flags = table('rooms.flags').find({ room: id }).map(clone);
             global.__room = id;   // headless/fixed.js seeds its random numbers by it
-            listed = null;
+            listed = objects;
+            ids = room.ids;
+            list = room.list;
             reshaped = false;
             processRoom(id, { intents, roomObjects: objects, users, roomTerrain, gameTime, roomInfo, flags });
             if (reshaped) tables.delete(id);
@@ -477,9 +485,7 @@ const keep = function () {
         return l;
     };
     // `roomObjects` holds what is in a room in sight and all that is the player's, in no special order: runtime.js goes by the lists.
-    const show = e => { roomObjects[e.id] = e.out; }, hide = e => { delete roomObjects[e.id]; };
-    // Creep.body is the one part of an object a script gets its hands on: runtime.js puts a copy in `out` when asked for it.
-    const view = e => (e.out = e.doc.body ? assign({}, e.doc) : e.doc);
+    const show = e => { roomObjects[e.id] = e.doc; }, hide = e => { delete roomObjects[e.id]; };
     const drop = (e, user) => {
         const l = listOf(e.doc, user), i = l.indexOf(e);
         if (i >= 0) l.splice(i, 1);
@@ -490,8 +496,7 @@ const keep = function () {
         const l = listOf(e.doc, user);
         if (l.length && l[l.length - 1].doc.$loki > e.doc.$loki) unsorted.add(l);
         l.push(e);
-        view(e);
-        if (l === mine) userObjects[e.id] = e.out;
+        if (l === mine) userObjects[e.id] = e.doc;
         if (l === mine || e.doc.room in inSight) show(e);
     };
 
@@ -506,8 +511,7 @@ const keep = function () {
                 const next = assign({}, e.doc, doc);
                 if (next.room === e.doc.room && next.user === e.doc.user) {
                     e.doc = next;
-                    view(e);
-                    if (next.user === user) roomObjects[id] = userObjects[id] = e.out;
+                    if (next.user === user) roomObjects[id] = userObjects[id] = next;
                     else if (next.room in inSight) show(e);
                     continue;
                 }
@@ -517,7 +521,7 @@ const keep = function () {
                 continue;
             }
             if (e) { drop(e, user); entries.delete(id); }
-            if (what === 1) { const n = { id, doc, out: null }; entries.set(id, n); add(n, user); }
+            if (what === 1) { const n = { id, doc }; entries.set(id, n); add(n, user); }
         }
         for (const l of unsorted) l.sort(byAge);
         unsorted.clear();
@@ -530,15 +534,12 @@ const keep = function () {
             if (!(r in before)) l.forEach(show);
         }
         for (const r in before) if (!(r in inSight)) before[r].forEach(hide);
-        const fresh = e => { if (e.out !== e.doc && e.out.body !== e.doc.body) { view(e); roomObjects[e.id] = e.out; if (e.doc.user === user) userObjects[e.id] = e.out; } };
-        for (const e of mine) fresh(e);
-        for (const r in inSight) inSight[r].forEach(fresh);
         if (data.check) {
             const want = new Map();
             for (const r of data.order) for (const e of inSight[r]) want.set(e.id, e);
             for (const e of mine) want.set(e.id, e);
-            const same = (o, e) => o === e.out && Object.keys(o).length === Object.keys(e.doc).length && Object.keys(o).every(k => o[k] === e.doc[k]);
-            if (Object.keys(roomObjects).length !== want.size || [...want.values()].some(e => !same(roomObjects[e.id], e)) || Object.keys(userObjects).length !== mine.length || mine.some(e => userObjects[e.id] !== e.out)) throw new Error('fast/single.js: the tables of the isolate are out of date');
+            const same = (o, e) => o === e.doc;
+            if (Object.keys(roomObjects).length !== want.size || [...want.values()].some(e => !same(roomObjects[e.id], e)) || Object.keys(userObjects).length !== mine.length || mine.some(e => userObjects[e.id] !== e.doc)) throw new Error('fast/single.js: the tables of the isolate are out of date');
         }
         data.inSight = inSight;
         data.mine = mine;
