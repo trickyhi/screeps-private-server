@@ -7,18 +7,40 @@ function patch(s) {
         if (s.split(a).length !== 2) throw new Error('fast/runtime.js does not know this runtime.bundle.js: ' + a.slice(0, 60));
         s = s.replace(a, () => b);
     };
-    // What stands where: 16 lists of 2,500 places for each room, nearly all of them empty. Note it down, and make a list when
-    // something looks there.
-    r('reg.spatial[i] = new Array(2500);', 'reg.spatial[i] = { at: [], what: [], grid: null };');
+    // What stands where: 16 lists of 2,500 places for each room, nearly all of them empty. Note it down as place, object, place,
+    // object, and make a list when something looks there. An id in place of an object: see `later` below.
+    r(`            _.extend(reg, {
+                creeps: {},`, `            if (spatial && !(runtimeData.customObjectPrototypes && runtimeData.customObjectPrototypes.length)) {
+                reg.flags = {};
+                reg.spatial = { creeps: [], structures: [], ownedStructures: [], spawns: [], sources: [], energy: [], flags: [], constructionSites: [], minerals: [],
+                    deposits: [], tombstones: [], nukes: [], powerCreeps: [], ruins: [], customObjects: [] };
+                return;
+            }
+            _.extend(reg, {
+                creeps: {},`);
+    r('reg.spatial[i] = new Array(2500);', 'reg.spatial[i] = [];');
+    r('            findCache: {},\n', '            findCache: {},\n            grids: new Map(),\n            unmade: new Set(),\n            make: null,\n            structureOf(id) { return register.structures[id] || (register.make && register.make(id)); },\n');
     r('        var typeResult = privateStore[id].lookTypeSpatialRegisters[typeName][x * 50 + y];', `        const spatial = privateStore[id].lookTypeSpatialRegisters[typeName];
-        if (spatial.grid === null) {
-            const grid = spatial.grid = new Array(2500);
-            for (let k = 0; k < spatial.at.length; k++) {
-                const there = grid[spatial.at[k]];
-                if (there === undefined) grid[spatial.at[k]] = [spatial.what[k]]; else there.push(spatial.what[k]);
+        let grid = register.grids.get(spatial);
+        if (grid === undefined) {
+            register.grids.set(spatial, grid = new Array(2500));
+            for (let k = 0; k < spatial.length; k += 2) {
+                const there = grid[spatial[k]];
+                if (there === undefined) grid[spatial[k]] = [spatial[k + 1]]; else there.push(spatial[k + 1]);
             }
         }
-        var typeResult = spatial.grid[x * 50 + y];`);
+        var typeResult = grid[x * 50 + y];
+        if (typeResult !== undefined) for (let k = 0; k < typeResult.length; k++) if (typeof typeResult[k] === 'string') typeResult[k] = register.make(typeResult[k]);`);
+    r(`        if(register.findCache[type] && register.findCache[type][this.name]) {
+            result = register.findCache[type][this.name];`, `        if(register.findCache[type] && register.findCache[type][this.name]) {
+            result = register.findCache[type][this.name];
+            if (register.unmade.has(result)) {
+                register.unmade.delete(result);
+                for (let k = 0; k < result.length; k++) if (typeof result[k] === 'string') result[k] = register.make(result[k]);
+            }`);
+    r('                return register._objects[id] || null;', '                return register._objects[id] || (register.make && register.make(id)) || null;');
+    if (s.split(/register\.structures\[(\w+\.id)\]/).length < 20) throw new Error('fast/runtime.js does not know this runtime.bundle.js: structures');
+    s = s.replace(/register\.structures\[(\w+\.id)\]/g, 'register.structureOf($1)');
     r('exports.roomNameToXY = function(name) {', `const knownRooms = new Map();
 exports.roomNameToXY = function(name) {
     let xy = knownRooms.get(name);
@@ -63,7 +85,7 @@ const readRoomName = function(name) {`);
     let lastRoom = null, lastBits = 0;
     const kMaxWorldSize = 256;`);
     r('_.extend(globals, jsonParse(jsonStringify(C)));', '_.extend(globals, jsonParse(constantsText || (constantsText = jsonStringify(C))));');
-    r('    function addObjectToRegister(register, type, objectInstance, objectRaw) {', '    let constantsText = null;\n    const UNOWNED = { __proto__: null, road: true, constructedWall: true, container: true };\n    const objectKeys = Object.keys, defineOne = Object.defineProperty;\n\n    function addObjectToRegister(register, type, objectInstance, objectRaw) {');
+    r('    function addObjectToRegister(register, type, objectInstance, objectRaw) {', '    let constantsText = null;\n    const UNOWNED = { __proto__: null, road: true, constructedWall: true, container: true }, LATER = { __proto__: null, road: true, constructedWall: true }, NONE = {};\n    const objectKeys = Object.keys, defineOne = Object.defineProperty;\n\n    function addObjectToRegister(register, type, objectInstance, objectRaw) {');
     r(`        register[type][objectInstance.id] = objectInstance;
         register.byRoom[objectRaw.room][type][objectInstance.id] = objectInstance;
         let index = objectRaw.x * 50 + objectRaw.y;
@@ -75,21 +97,19 @@ const readRoomName = function(name) {`);
         }`, `        const id = objectInstance.id, room = register.byRoom[objectRaw.room];
         register[type][id] = objectInstance;
         const spatial = room.spatial[type];
-        spatial.at.push(objectRaw.x * 50 + objectRaw.y);
-        spatial.what.push(objectInstance);`);
+        spatial.push(objectRaw.x * 50 + objectRaw.y, objectInstance);`);
     r(`                    if (spatial[index] === undefined) {
                         spatial[index] = [ flag ];
                     } else {
                         spatial[index].push(flag);
-                    }`, `                    spatial.at.push(index);
-                    spatial.what.push(flag);`);
+                    }`, `                    spatial.push(index, flag);`);
     r(`            register.findCache[type] = register.findCache[type] || {};
             register.findCache[type][objectRaw.room] = register.findCache[type][objectRaw.room] || [];
             register.findCache[type][objectRaw.room].push(objectInstance);`, `            const rooms = register.findCache[type] || (register.findCache[type] = {});
             (rooms[objectRaw.room] || (rooms[objectRaw.room] = [])).push(objectInstance);`);
     r(`        var typeRegister = privateStore[id].lookTypeRegisters[type],
 `, `        const placed = privateStore[id].lookTypeSpatialRegisters[type];
-        var typeRegister = placed && placed.what,
+        var typeRegister = placed && placed.filter((what, k) => k & 1).map(what => (typeof what === 'string' ? register.make(what) : what)),
 `);
     r("                    addObjectToRegister(register, 'ownedStructures', register._objects[i], object);\n", '');   // nothing reads it
     r('        body: (o) => o.body,', '        body: (o) => (o.body = o.body.map(part => Object.assign({}, part))),   // the script may write on it, and single.js keeps the original');
@@ -129,7 +149,26 @@ const readRoomName = function(name) {`);
     const from = s.indexOf('        for(var i in runtimeData.roomObjects) {\n            var object = runtimeData.roomObjects[i];'), to = s.indexOf('        runtimeData.flags.forEach(flagRoomData => {');
     if (from < 0 || to < from) throw new Error('fast/runtime.js does not know this runtime.bundle.js: the loop over the objects');
     const loop = s.slice(from, to)
-        .replace('        for(var i in runtimeData.roomObjects) {\n            var object = runtimeData.roomObjects[i];', '        const ownable = "my" in globals.Structure.prototype;   // unless the script says so\n        for (let n = 0; n < roomObjectIds.length; n++) {\n            const i = roomObjectIds[n], object = roomObjects[i];\n            let made;')
+        .replace('        for(var i in runtimeData.roomObjects) {\n            var object = runtimeData.roomObjects[i];', '        const ownable = "my" in globals.Structure.prototype;   // unless the script says so\n' + `        // Two objects of three are roads and walls, and most ticks a script looks at those of a few rooms. They are made when it does.
+        const later = ownable ? NONE : LATER, noted = {};
+        register.make = id => {
+            const object = roomObjects[id];
+            if (object === undefined || object.temp || later[object.type] !== true || typeof id !== 'string') return undefined;
+            return register._objects[id] || (register.structures[id] = register._objects[id] = new structureTypes[object.type](id));
+        };
+        for (let n = 0; n < roomObjectIds.length; n++) {
+            const i = roomObjectIds[n], object = roomObjects[i];
+            let made;
+            if (later[object.type] === true && !object.temp) {
+                let list = noted[object.room];
+                if (list === undefined) {
+                    const rooms = register.findCache[C.FIND_STRUCTURES] || (register.findCache[C.FIND_STRUCTURES] = {});
+                    register.unmade.add(list = noted[object.room] = rooms[object.room] || (rooms[object.room] = []));
+                }
+                list.push(i);
+                register.byRoom[object.room].spatial.structures.push(object.x * 50 + object.y, i);
+                continue;
+            }`)
         // Nobody owns a road, a wall or a container: they are neither mine nor hostile.
         .replace('                addObjectToFindCache(register, C.FIND_MY_STRUCTURES,', "                if (ownable || !UNOWNED[object.type]) addObjectToFindCache(register, C.FIND_MY_STRUCTURES,")
         .replace('                addObjectToFindCache(register, C.FIND_HOSTILE_STRUCTURES,', "                if (ownable || !UNOWNED[object.type]) addObjectToFindCache(register, C.FIND_HOSTILE_STRUCTURES,")

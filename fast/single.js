@@ -53,9 +53,17 @@ const findOne = (collection, query) => now('dbRequest', collection, 'findOne', [
 // Who has to hear of a changed room object: one note per isolate, `_id` -> the fields that changed, true (all) or false (gone).
 const listeners = new Set();
 const kept = new Map();   // see copyOf
+const tables = new Map(), roomOf = new Map();   // see roomTable
+function moved(doc) {
+    const was = roomOf.get(doc._id);
+    if (was === doc.room) { const t = tables.get(was); if (t) t.live.add(doc._id); return; }
+    if (was !== undefined) tables.delete(was);
+    tables.delete(doc.room);
+}
 let fields = null;   // the fields of the update being written, or null when not known
 function changed(doc) {
     kept.delete(doc._id);
+    moved(doc);
     for (const l of listeners) {
         const have = l.get(doc._id);
         if (have === true) continue;
@@ -64,7 +72,7 @@ function changed(doc) {
         else l.set(doc._id, new Set(fields));
     }
 }
-const gone = doc => { kept.delete(doc._id); for (const l of listeners) l.set(doc._id, false); };
+const gone = doc => { kept.delete(doc._id); tables.delete(roomOf.get(doc._id)); tables.delete(doc.room); roomOf.delete(doc._id); for (const l of listeners) l.set(doc._id, false); };
 
 function patchCollections(Loki) {
     const proto = Loki.Collection.prototype;
@@ -84,7 +92,7 @@ function patchCollections(Loki) {
     }
 }
 // Something went at the objects as a whole: every isolate gets the world anew.
-function forget() { kept.clear(); for (const l of listeners) l.all = true; }
+function forget() { kept.clear(); tables.clear(); roomOf.clear(); for (const l of listeners) l.all = true; }
 
 function startStorage(file, given) {
     const lib = path.join(path.dirname(file), '..', 'lib');
@@ -113,9 +121,9 @@ function startStorage(file, given) {
                 if (!doc) continue;
                 fields = Object.keys(set);
                 try {
-                    const moved = 'room' in set || 'user' in set || '_id' in set;
+                    const indexed = 'room' in set || 'user' in set || '_id' in set;
                     Object.assign(doc, set);
-                    if (moved) objects.update(doc); else changed(doc);
+                    if (indexed) objects.update(doc); else changed(doc);
                 } finally { fields = null; }
             }
             cb(null);
@@ -181,6 +189,23 @@ function startProcessor(file) {
     const h = source.indexOf("            if (object.type != 'flag') {\n                objectsToHistory"), e = source.indexOf("            driver.config.emit('postProcessObject'");
     if (h < 0 || e < h) throw new Error('fast/single.js does not know this processor.js: history');
     source = source.slice(0, h) + source.slice(e);
+    // Roads and walls have nothing to prepare, and rarely anything to do.
+    p(`            if (!object) {
+                return;
+            }
+
+            if (object.type == 'creep') {`, `            if (!object || ((object.type === 'road' || object.type === 'constructedWall') && !object.user && !object.decayTime && !heard('processObject'))) {
+                return;
+            }
+
+            if (object.type == 'creep') {`);
+    p(`            if (!object || object._skip) {
+                return;
+            }`, `            if (!object || object._skip || (object.type === 'road' && object.nextDecayTime && gameTime < object.nextDecayTime - 1 && !object.effects && !heard('postProcessObject'))) {
+                return;
+            }`);
+    p("scope.energyAvailable = _(roomObjects).filter(i => !i.off && (i.type == 'spawn' || i.type == 'extension')).sum('store.energy');",
+        "scope.energyAvailable = 0;\n        for (const i of __roomList(roomObjects)) if ((i.type == 'spawn' || i.type == 'extension') && !i.off) scope.energyAvailable += +(i.store && i.store.energy) || 0;");
     for (const name of ['processObject', 'preProcessObjectIntents', 'processObjectIntents', 'postProcessObject']) p(`driver.config.emit('${name}'`, `if (heard('${name}')) driver.config.emit('${name}'`);
     p("driver.connect('processor').then(", "module.exports = processRoom;\nif (false) driver.connect('processor').then(");
     p("if (typeof self == 'undefined') {\n    setInterval(", 'if (false) {\n    setInterval(');
@@ -193,21 +218,32 @@ function startProcessor(file) {
 
 // The engine looks for things in a room by going through a dictionary of its objects, several times for each creep. A list of
 // them is quicker to go through; it is made again after the dictionary gains or loses an object.
-let listed = null, list = null;
+let listed = null, list = null, reshaped = false;
 global.__roomList = objects => {
     if (listed !== objects) { listed = objects; list = Object.values(objects); }
     else if (CHECK) { const now = Object.values(objects); if (now.length !== list.length || now.some((o, i) => o !== list[i])) throw new Error('the list of a room is out of date'); }
     return list;
 };
-global.__roomChanged = objects => { listed = null; return objects; };
+global.__roomChanged = objects => { listed = null; reshaped = true; return objects; };
 const ROOM_CODE = /[\\/]engine[\\/]dist[\\/]processor([\\/]intents[\\/].*)?\.js$/;
 const useLists = source => source.replace(/_\.(find|filter|any|some)\(roomObjects,/g, '_.$1(__roomList(roomObjects),').replace('_.forEach(roomObjects, i => {\n        if (i.x != x || i.y != y) {', '_.forEach(__roomList(roomObjects), i => {\n        if (i.x != x || i.y != y) {')
-    .replace(/delete (scope\.)?roomObjects\[/g, 'delete __roomChanged($1roomObjects)[').replace(/^(\s*)(scope\.)?roomObjects(\[[^\]=]+\] = )/gm, '$1__roomChanged($2roomObjects)$3');
+    .replace(/delete (scope\.)?roomObjects\[/g, 'delete __roomChanged($1roomObjects)[').replace(/^(\s*)(scope\.)?roomObjects(\[[^\]=]+\] = )/gm, '$1__roomChanged($2roomObjects)$3')
+    .replace(/(function recalcBody\(object\) \{\n)/, '$1    __ownBody(object);\n').replace(/^    (var nonBoostedParts = _\.filter\(target\.body|target\.body\.forEach\()/m, '    __ownBody(target);\n    $1').replace(/^( +)(target\.body\.forEach\(i => \{)/m, '$1__ownBody(target);\n$1$2')
+    .replace(/require\(('[^']+')\)\(/g, '(__used[$1] || (__used[$1] = require($1)))(').replace(/^('use strict';)?/, '$1const __used = {};');
+// The parts of a creep's body are the bulk of a room and seldom change: the copy of a creep shares them with storage until the
+// engine is about to write on them, which these four files do.
+global.__ownBody = creep => { if (!creep._ownBody) { creep._ownBody = true; creep.body = creep.body.map(part => Object.assign({}, part)); } };
+const WRITES_BODY = /[\\/](_recalc-body|boost-creep|unboost-creep|renew-creep)\.js$/;
 
 // The engine asks for its modules by `require` where it uses them, for every object and tick, and Node looks at the disk each time.
 function quickRequire() {
     const compile = Module.prototype._compile;
-    Module.prototype._compile = function (source, file, ...rest) { return compile.call(this, ROOM_CODE.test(file) ? useLists(source) : source, file, ...rest); };
+    Module.prototype._compile = function (source, file, ...rest) { 
+        if (!ROOM_CODE.test(file)) return compile.call(this, source, file, ...rest);
+        const code = useLists(source);
+        if (WRITES_BODY.test(file) !== code.includes('__ownBody')) throw new Error('fast/single.js does not know this ' + file);
+        return compile.call(this, code, file, ...rest);
+    };
     const req = Module.prototype.require, ours = /[\\/]@screeps[\\/](engine|driver|common)[\\/]/, seen = new WeakMap();
     Module.prototype.require = function (id) {
         let known = seen.get(this);
@@ -223,10 +259,39 @@ function quickRequire() {
 // so an object nobody has written to since is still the same as its copy, and the copy serves again.
 const STILL = new Set(['road', 'constructedWall', 'rampart', 'extension']);
 function copyOf(doc) {
+    if (doc.type === 'creep' && Array.isArray(doc.body)) {
+        const out = {};
+        for (const k of Object.keys(doc)) { const v = k === 'body' ? doc.body : clone(doc[k]); if (v !== undefined) out[k] = v; }
+        if (CHECK) { Object.freeze(doc.body); doc.body.forEach(Object.freeze); }
+        return out;
+    }
     if (!STILL.has(doc.type) || doc.decayTime) return clone(doc);
     let copy = kept.get(doc._id);
     if (!copy) kept.set(doc._id, copy = clone(doc));
     return copy;
+}
+// The table of a room's objects the processor works on, in storage's order. It serves again until an object comes or goes; `live`
+// are the objects that need a new copy.
+function roomTable(id) {
+    let t = tables.get(id);
+    if (t) {
+        for (const oid of t.live) {
+            const doc = table(OBJECTS).by('_id', oid), old = t.objects[oid];
+            if (doc.user !== old.user) { t = null; break; }
+            const copy = t.objects[oid] = copyOf(doc);
+            if (kept.get(oid) === copy) t.live.delete(oid);
+        }
+        if (t) return t;
+    }
+    t = { objects: {}, live: new Set(), users: new Set() };
+    for (const doc of table(OBJECTS).find({ room: id })) {
+        const copy = t.objects[doc._id] = copyOf(doc);
+        if (kept.get(doc._id) !== copy) t.live.add(doc._id);
+        if (doc.user) t.users.add(doc.user);
+        roomOf.set(doc._id, id);
+    }
+    tables.set(id, t);
+    return t;
 }
 // ENGINE_CHECK=1: is that so?
 function checkCopies() {
@@ -340,18 +405,22 @@ async function processRooms() {
         let id;
         methods.queueFetch('rooms', (e, r) => { id = r; });
         try {
-            const objects = {}, users = {}, roomTerrain = {};
-            for (const doc of table(OBJECTS).find({ room: id })) {
-                objects[doc._id] = copyOf(doc);
-                if (doc.user) users[doc.user] = null;
+            const { objects, users: names } = roomTable(id), users = {}, roomTerrain = {};
+            if (CHECK) {
+                const now = table(OBJECTS).find({ room: id });
+                if (JSON.stringify(now.map(o => o._id)) !== JSON.stringify(Object.keys(objects)) || now.some(o => JSON.stringify(clone(o)) !== JSON.stringify(objects[o._id], (k, v) => (k[0] === '_' && k !== '_id' ? undefined : v)))) throw new Error('the table of ' + id + ' is out of date');
             }
-            for (const u in users) { const doc = table('users').by('_id', u); if (doc) users[u] = clone(doc); else delete users[u]; }
+            for (const u of names) { const doc = table('users').by('_id', u); if (doc) users[u] = clone(doc); }
             for (const t of table('rooms.terrain').find({ room: id })) roomTerrain[t._id] = t;
             const intents = takeIntents(id), roomInfo = clone(table('rooms').by('_id', id)) || null, flags = table('rooms.flags').find({ room: id }).map(clone);
             global.__room = id;   // headless/fixed.js seeds its random numbers by it
             listed = null;
+            reshaped = false;
             processRoom(id, { intents, roomObjects: objects, users, roomTerrain, gameTime, roomInfo, flags });
-        } catch (e) { console.log('Error processing room ' + id + ':', (e && e.stack) || e); }
+            if (reshaped) tables.delete(id);
+        } catch (e) {
+            tables.delete(id);
+            console.log('Error processing room ' + id + ':', (e && e.stack) || e); }
         methods.queueMarkDone('rooms', id, () => {});
     }
     sizing = mainSize;
