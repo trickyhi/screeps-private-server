@@ -2,9 +2,12 @@
 // come from a seed made of the room and its turn, and a new object's id from its contents, so neither depends on which
 // process took which room first. The bot's side (its random numbers, clock and CPU reading) is fixed by botPrelude, which the test puts
 // ahead of the bot's main loop.
+// ENGINE_SEED=<n> gives another course of chance for each n, for test runs in pairs: two versions of a bot with the same luck.
+// ENGINE_CPU=real leaves the bot's CPU reading as it is, so the run measures CPU; it then differs a little from run to run.
 const crypto = require('crypto');
+const SEED = process.env.ENGINE_SEED ? process.env.ENGINE_SEED + ':' : '', BOT_SEED = SEED ? parseInt(crypto.createHash('md5').update(SEED).digest('hex').slice(0, 7), 16) : 0;
 const hash = s => crypto.createHash('md5').update(s).digest('hex');
-function rng(seed) { let a = parseInt(hash(String(seed)).slice(0, 8), 16); return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function rng(seed) { let a = parseInt(hash(SEED + seed).slice(0, 8), 16); return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 // In the bot's isolate, ahead of everything: the same numbers for the same tick.
 const botPrelude = `
@@ -12,7 +15,7 @@ const __imul = Math.imul;
 let __a = 0, __cpu = 0;
 Math.random = () => { __a = (__a + 0x6D2B79F5) | 0; let t = __imul(__a ^ (__a >>> 15), 1 | __a); t = (t + __imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 Date.now = () => 1797680000000 + Game.time * 3000;
-module.exports.fix = () => { __a = __imul(Game.time, 2654435761) | 0; __cpu = 5; Game.cpu.getUsed = () => (__cpu += 0.002); };
+module.exports.fix = () => { __a = __imul(Game.time + ${BOT_SEED}, 2654435761) | 0;${process.env.ENGINE_CPU === 'real' ? '' : ' __cpu = 5; Game.cpu.getUsed = () => (__cpu += 0.002);'} };
 `;
 
 function install(Module) {

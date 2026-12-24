@@ -24,6 +24,7 @@ function clone(v) {
     return out;
 }
 
+let connect = null, stock = null, over = false;   // see fork
 let methods = null, loki = null, storage = null, driver = null, processRoom = null, terrain = null, waiting = 0;
 const OBJECTS = 'rooms.objects';
 // The mockup starts its processes and does not wait for them: the first tick does.
@@ -136,6 +137,7 @@ function startStorage(file, given) {
     const request = (method, ...args) => new Promise((done, fail) => {
         methods[method](...args.map(clone), (error, result) => (error ? fail(error) : done(QUIET.has(method) ? undefined : clone(result))));
     });
+    connect = storage._connect;
     storage._connect = function () {
         if (storage._connected) return Promise.resolve();
         for (const name of config.common.dbCollections) {
@@ -565,6 +567,7 @@ function startDriver(file) {
     const from = Module.createRequire(file);
     driver = from('@screeps/driver');
     driverFile = from.resolve('@screeps/driver');
+    stock = Object.assign({}, driver);
     mainSize = sizing = driver.getWorldSize();
     realSize = Module.createRequire(driverFile)('@screeps/common').calcWorldSize(find('rooms', {}));
     driver.getWorldSize = () => sizing;
@@ -835,8 +838,18 @@ async function runUsers() {
 // ---- In place of the processes ----------------------------------------------------------------------------------------
 
 // Stands in for cp.fork: a child that is really this process. null: not one of ours.
+// Only for the first server of a process. The engine keeps things from one tick to the next that no one can take back (the path
+// finder's terrain, for one), so a second server gets processes of its own, over a socket as always.
 function fork(file, options) {
     const of = p => file.split(path.sep).join('/').endsWith(p);
+    if (methods && !over && of('storage/bin/start.js')) {
+        over = true;
+        if (vms) vms.clearAll();
+        storage._connect = connect;
+        storage._connected = false;
+        if (stock) Object.assign(driver, stock);
+    }
+    if (over) return null;
     if (!Object.keys(require.cache).some(f => /screeps-server-mockup/.test(f))) return null;
     const child = Object.assign(new EventEmitter(), { pid: process.pid, kill() { child.emit('exit', null, 'SIGTERM'); } });
     const run = f => setImmediate(() => Promise.resolve().then(f).catch(e => { console.error(path.basename(file), e); process.exit(1); }));
