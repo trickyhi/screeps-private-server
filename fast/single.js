@@ -207,6 +207,8 @@ function startProcessor(file) {
     p("scope.energyAvailable = _(roomObjects).filter(i => !i.off && (i.type == 'spawn' || i.type == 'extension')).sum('store.energy');",
         "scope.energyAvailable = 0;\n        for (const i of __roomList(roomObjects)) if ((i.type == 'spawn' || i.type == 'extension') && !i.off) scope.energyAvailable += +(i.store && i.store.energy) || 0;");
     for (const name of ['processObject', 'preProcessObjectIntents', 'processObjectIntents', 'postProcessObject']) p(`driver.config.emit('${name}'`, `if (heard('${name}')) driver.config.emit('${name}'`);
+    if (source.split('_.forEach(roomObjects, object => {').length !== 3) throw new Error('fast/single.js does not know this processor.js: loops');
+    source = source.replace(/_\.forEach\(roomObjects, object => \{/g, '__each(roomObjects, object => {');
     p("driver.connect('processor').then(", "module.exports = processRoom;\nif (false) driver.connect('processor').then(");
     p("if (typeof self == 'undefined') {\n    setInterval(", 'if (false) {\n    setInterval(');
     p('            saveRoomHistory(roomId, objectsToHistory, gameTime);\n        }\n\n        if (!_.isEqual', '        }\n\n        if (!_.isEqual');
@@ -225,8 +227,21 @@ global.__roomList = objects => {
     return list;
 };
 global.__roomChanged = objects => { listed = null; reshaped = true; return objects; };
+global.__each = (objects, f) => { for (const id of Object.keys(objects)) if (f(objects[id], id) === false) break; };   // lodash's: what goes on the way is met as undefined
+global.__at = (objects, x, y) => { const out = []; for (const o of __roomList(objects)) if (o.x === x && o.y === y) out.push(o); return out; };
+global.__same = (a, b) => {   // of two things JSON can hold
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const k of keys) if (!has.call(b, k) || !__same(a[k], b[k])) return false;
+    return true;
+};
 const ROOM_CODE = /[\\/]engine[\\/]dist[\\/]processor([\\/]intents[\\/].*)?\.js$/;
-const useLists = source => source.replace(/_\.(find|filter|any|some)\(roomObjects,/g, '_.$1(__roomList(roomObjects),').replace('_.forEach(roomObjects, i => {\n        if (i.x != x || i.y != y) {', '_.forEach(__roomList(roomObjects), i => {\n        if (i.x != x || i.y != y) {')
+const useLists = source => source.replace('_.isEqual(object.actionLog, object._actionLog)', '__same(object.actionLog, object._actionLog)')
+    .replace('_.filter(roomObjects, { x: object.x + dx, y: object.y + dy })', '__at(roomObjects, object.x + dx, object.y + dy)').replace('_.filter(roomObjects, i => i.x == move.x && i.y == move.y)', '__at(roomObjects, move.x, move.y)')
+    .replace('_(object.body).filter(i => i.type != C.MOVE && i.type != C.CARRY).size()', 'object.body.reduce((n, i) => (i.type != C.MOVE && i.type != C.CARRY ? n + 1 : n), 0)')
+    .replace(/_\.(find|filter|any|some)\(roomObjects,/g, '_.$1(__roomList(roomObjects),').replace('_.forEach(roomObjects, i => {\n        if (i.x != x || i.y != y) {', '_.forEach(__roomList(roomObjects), i => {\n        if (i.x != x || i.y != y) {')
     .replace(/delete (scope\.)?roomObjects\[/g, 'delete __roomChanged($1roomObjects)[').replace(/^(\s*)(scope\.)?roomObjects(\[[^\]=]+\] = )/gm, '$1__roomChanged($2roomObjects)$3')
     .replace(/(function recalcBody\(object\) \{\n)/, '$1    __ownBody(object);\n').replace(/^    (var nonBoostedParts = _\.filter\(target\.body|target\.body\.forEach\()/m, '    __ownBody(target);\n    $1').replace(/^( +)(target\.body\.forEach\(i => \{)/m, '$1__ownBody(target);\n$1$2')
     .replace(/require\(('[^']+')\)\(/g, '(__used[$1] || (__used[$1] = require($1)))(').replace(/^('use strict';)?/, '$1const __used = {};');
@@ -392,6 +407,7 @@ function takeIntents(room) {
     return out;
 }
 
+let activated = [];
 // The queue gives the last room first, as storage's does.
 async function processRooms() {
     if (!terrain) {
@@ -423,6 +439,8 @@ async function processRooms() {
             console.log('Error processing room ' + id + ':', (e && e.stack) || e); }
         methods.queueMarkDone('rooms', id, () => {});
     }
+    if (activated.length) now('dbEnvSadd', storage.env.keys.ACTIVE_ROOMS, activated);
+    activated = [];
     sizing = mainSize;
     if (CHECK) checkCopies();
     return true;
@@ -435,49 +453,80 @@ async function processRooms() {
 // what a script kept from an earlier tick still points at the old one.
 const keep = function () {
     const start = global._start, parse = JSON.parse, assign = Object.assign, entries = new Map(), rooms = new Map();
-    let mine = [], unsorted = new Set(), code = null, fixed = {};
+    let mine = [], unsorted = new Set(), code = null, fixed = {}, inSight = {}, roomObjects = {}, userObjects = {};
     const byAge = (a, b) => a.doc.$loki - b.doc.$loki;
-    const drop = (list, e) => { const i = list.indexOf(e); if (i >= 0) list.splice(i, 1); };
     const listOf = (doc, user) => {
         if (doc.user === user) return mine;
         let l = rooms.get(doc.room);
         if (!l) rooms.set(doc.room, l = []);
         return l;
     };
+    // `roomObjects` holds what is in a room in sight and all that is the player's, in no special order: runtime.js goes by the lists.
+    const show = e => { roomObjects[e.id] = e.out; }, hide = e => { delete roomObjects[e.id]; };
+    // Creep.body is the one part of an object a script gets its hands on: runtime.js puts a copy in `out` when asked for it.
+    const view = e => (e.out = e.doc.body ? assign({}, e.doc) : e.doc);
+    const drop = (e, user) => {
+        const l = listOf(e.doc, user), i = l.indexOf(e);
+        if (i >= 0) l.splice(i, 1);
+        hide(e);
+        if (l === mine) delete userObjects[e.id];
+    };
     const add = (e, user) => {
         const l = listOf(e.doc, user);
         if (l.length && l[l.length - 1].doc.$loki > e.doc.$loki) unsorted.add(l);
         l.push(e);
+        view(e);
+        if (l === mine) userObjects[e.id] = e.out;
+        if (l === mine || e.doc.room in inSight) show(e);
     };
 
     global._start = function (text, big, newCode) {
         const data = parse(text), user = data.user._id;
         if (data.cpu === null) data.cpu = Infinity;
         if (data.cpuBucket === null) data.cpuBucket = Infinity;
-        if (data.all) { entries.clear(); rooms.clear(); mine = []; }
+        if (data.all) { entries.clear(); rooms.clear(); mine = []; inSight = {}; roomObjects = {}; userObjects = {}; }
         for (const [id, what, doc] of data.changes) {
             const e = entries.get(id);
             if (what === 2) {
                 const next = assign({}, e.doc, doc);
-                if (next.room === e.doc.room && next.user === e.doc.user) { e.doc = next; continue; }
-                drop(listOf(e.doc, user), e);
+                if (next.room === e.doc.room && next.user === e.doc.user) {
+                    e.doc = next;
+                    view(e);
+                    if (next.user === user) roomObjects[id] = userObjects[id] = e.out;
+                    else if (next.room in inSight) show(e);
+                    continue;
+                }
+                drop(e, user);
                 e.doc = next;
                 add(e, user);
                 continue;
             }
-            if (e) { drop(listOf(e.doc, user), e); entries.delete(id); }
-            if (what === 1) { const n = { id, doc }; entries.set(id, n); add(n, user); }
+            if (e) { drop(e, user); entries.delete(id); }
+            if (what === 1) { const n = { id, doc, out: null }; entries.set(id, n); add(n, user); }
         }
         for (const l of unsorted) l.sort(byAge);
         unsorted.clear();
-        const roomObjects = {}, userObjects = {};
-        const view = e => {
-            const doc = e.doc;
-            // Creep.body is the one part of an object a script gets its hands on.
-            return doc.body ? assign({}, doc) : doc;   // runtime.js copies the body when a script asks for it
-        };
-        for (const r of data.order) { const l = rooms.get(r); if (l) for (const e of l) roomObjects[e.id] = view(e); }
-        for (const e of mine) userObjects[e.id] = roomObjects[e.id] || (roomObjects[e.id] = view(e));
+        const before = inSight;
+        inSight = {};
+        for (const r of data.order) {
+            let l = rooms.get(r);
+            if (!l) rooms.set(r, l = []);
+            inSight[r] = l;
+            if (!(r in before)) l.forEach(show);
+        }
+        for (const r in before) if (!(r in inSight)) before[r].forEach(hide);
+        const fresh = e => { if (e.out !== e.doc && e.out.body !== e.doc.body) { view(e); roomObjects[e.id] = e.out; if (e.doc.user === user) userObjects[e.id] = e.out; } };
+        for (const e of mine) fresh(e);
+        for (const r in inSight) inSight[r].forEach(fresh);
+        if (data.check) {
+            const want = new Map();
+            for (const r of data.order) for (const e of inSight[r]) want.set(e.id, e);
+            for (const e of mine) want.set(e.id, e);
+            const same = (o, e) => o === e.out && Object.keys(o).length === Object.keys(e.doc).length && Object.keys(o).every(k => o[k] === e.doc[k]);
+            if (Object.keys(roomObjects).length !== want.size || [...want.values()].some(e => !same(roomObjects[e.id], e)) || Object.keys(userObjects).length !== mine.length || mine.some(e => userObjects[e.id] !== e.out)) throw new Error('fast/single.js: the tables of the isolate are out of date');
+        }
+        data.inSight = inSight;
+        data.mine = mine;
         if (newCode) code = newCode;
         for (const k in data.fixed) fixed[k] = data.fixed[k];
         data.roomObjects = roomObjects;
@@ -514,7 +563,7 @@ function startDriver(file) {
         ['bulkMarketIntershardOrders', 'market.orders'], ['bulkUsersMoney', 'users.money'], ['bulkUsersResources', 'users.resources'], ['bulkUsersPowerCreeps', 'users.power_creeps']]) driver[f] = () => bulkFor(name);
     const keys = storage.env.keys;
     driver.saveRoomEventLog = (id, log) => { const all = env(); (all[keys.ROOM_EVENT_LOG] || (all[keys.ROOM_EVENT_LOG] = {}))[id] = JSON.stringify(log); };
-    driver.activateRoom = room => now('dbEnvSadd', keys.ACTIVE_ROOMS, room);
+    driver.activateRoom = room => { if (typeof room === 'string') activated.push(room); else now('dbEnvSadd', keys.ACTIVE_ROOMS, room); };
     driver.saveRoomInfo = (id, info) => now('dbUpdate', 'rooms', { _id: id }, { $set: clone(info) }, undefined);
     const save = driver.saveUserIntents;
     driver.saveUserIntents = async (userId, intents) => {
@@ -625,7 +674,7 @@ function gather(user, code, world) {
     for (const p of find('users.power_creeps', { user: id })) power[p._id] = p;
     for (const r of rooms) byId[r._id] = r;
     const cpuBucket = user.cpu ? Math.max(0, user.cpuAvailable || 0) : Infinity, cpu = user.cpu ? Math.min(cpuBucket + user.cpu, engineConfig.cpuMaxPerTick) : Infinity;
-    const data = { user, all, changes, order, fixed, rooms: byId, users, consoleCommands, cpu, cpuBucket, time: parseInt(env()[keys.GAMETIME]), userCodeTimestamp: (code && code.timestamp) || 0,
+    const data = { user, check: CHECK, all, changes, order, fixed, rooms: byId, users, consoleCommands, cpu, cpuBucket, time: parseInt(env()[keys.GAMETIME]), userCodeTimestamp: (code && code.timestamp) || 0,
         flags: find('rooms.flags', { user: id }), userPowerCreeps: power };
     const foreign = user.activeForeignSegment;
     if (foreign && foreign.user_id && foreign.id) {
